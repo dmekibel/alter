@@ -441,7 +441,7 @@
     function curBank() {
       if (curLangRu()) { try { if (typeof S !== "undefined" && S && S.ruVoice === "aida") return "aida"; } catch (e) {} return "izo"; } // RU voices: izo (default) | aida
       try { if (typeof S !== "undefined" && S && S.voicePick === "millie") return "millie"; } catch (e) {}
-      return "dave";
+      return "dave-deep"; // David 2026-12-06: the EN male voice is re-recorded (eleven_v3, voice "dave-deep"); stored pick "dave"/unset both land here, so no migration. Old assets/voice/dave/ stays on disk as backup.
     }
     // EN banks (dave/millie) MIRROR the root EN keyset, so the folder is usable the instant the pick flips — no wait
     // on that bank's manifest (David 2026-07-22: waiting on it made Millie change only after a settings close/reopen).
@@ -480,7 +480,7 @@
       if (!name || banks[name]) return;
       try { fetch("assets/voice/" + name + "/manifest.json" + cacheBust(), { cache: "no-cache" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (a) { if (a && a.length) { var s = {}; a.forEach(function (k) { s[k] = 1; }); banks[name] = s; } }).catch(function () {}); } catch (e) {}
     }
-    function applyVoice() { loadBank("dave"); loadBank("millie"); if (curLangRu()) { loadBank("izo"); loadBank("aida"); } } // preload BOTH EN banks (instant Millie tap) + BOTH RU banks in RU (instant izo↔aida)
+    function applyVoice() { loadBank("dave-deep"); loadBank("dave"); loadBank("millie"); if (curLangRu()) { loadBank("izo"); loadBank("aida"); } } // preload BOTH EN banks (instant Millie tap) + BOTH RU banks in RU (instant izo↔aida)
     // THE VOICE GENERATION (David 2026-08-15 on device: "changing voices doesn't work. Switching from the male voice
     // to the female voice breaks — it just doesn't even work. You have to close it and reopen it for that to work.")
     // The bank layer was NOT the bug: curBank()/vpath()/ckey() already resolve live, so the very next fetch after a
