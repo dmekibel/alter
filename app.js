@@ -2884,6 +2884,41 @@
   function pullElapsed(t) { var m = Math.max(0, Math.floor((Date.now() - t.start) / 60000)); return Math.floor(m / 60) + ":" + pad(m % 60); }
   function liveSpan(t) { return '<span class="live-elapsed" data-tid="' + t.id + '">' + elapsedStr(t) + '</span>'; } // ticks every second via the 1s loop (elapsedStr = m:ss)
   function activeTimers() { return (S.timers || []).filter(function (t) { return (t.dayK || key(new Date(t.start))) === todayK(); }); }
+  /* STALE TIMERS (2026-12-12): a titled timer still running after the 4am rollover used to vanish (hidden by activeTimers, dropped by load()) with no log. closeStaleTimers() turns each into a log on ITS OWN logical day, quietly: no confetti/combo/crown/streak, no earn() (earn stamps today's sparkfeed + grows the garden; unsafe for a past day). Length, first rule that applies: sleep = real span up to 12h (split at the 4am boundary into two logs); t.commit (MINUTES from start); the planned block it matches that day, to the block end; else 60 min. Never longer than real elapsed, never past the 4am boundary (except sleep, which splits). Same no-overlap trim as stopTimer (kept separate on purpose: stopTimer stays byte-identical). Untitled "Tracking…" placeholders are only dropped. Queues toast lines in _staleMsgs; the 1s tick flushes them once the UI exists. */
+  var _staleMsgs = [];
+  function closeStaleTimers() {
+    if (!S || !S.timers || !S.timers.length) return 0;
+    var tk = todayK(), now = Date.now(), keep = [], changed = 0;
+    var W = function (m) { return m < DAYSTART ? m + 1440 : m; };
+    function trim(dk, sw, ew) { (S.log[dk] || []).slice().sort(function (a, b) { return W(hm(a.time)) - W(hm(b.time)); }).forEach(function (L) { var As = W(hm(L.time)), Ae = As + (L.mins || 0); if (As < ew && Ae > sw) { if (As <= sw) sw = Math.min(ew, Ae); else ew = Math.max(sw, As); } }); return [sw, ew]; }
+    function put(t, dk, sw, ew) { var r = trim(dk, sw, ew), m = Math.round(r[1] - r[0]); if (m < 1) return 0; logs(dk).push({ id: uid(), time: pad(Math.floor((r[0] % 1440) / 60)) + ":" + pad((r[0] % 1440) % 60), title: t.title, mins: m, habitId: t.habitId, catK: t.catK, color: t.color }); return m; }
+    S.timers.forEach(function (t) {
+      var dk = t.dayK || logicalK(new Date(t.start));
+      if (dk === tk) { keep.push(t); return; }
+      changed++;
+      if (!t.title || t.title === "Tracking…") return; // placeholder: dropped, as before
+      try {
+        var p = dk.split("-"), bound = new Date(+p[0], +p[1] - 1, +p[2] + 1, DAYSTART / 60, 0, 0).getTime(), sd = new Date(t.start);
+        var sw = W(sd.getHours() * 60 + sd.getMinutes()), real = Math.max(0, (now - t.start) / 60000), toBound = (bound - t.start) / 60000, dur, sleep = (t.habitId === "sleep" || /sleep|\bnap\b|bedtime|go(ing)? to bed/i.test(t.title));
+        if (sleep) dur = Math.min(real, 720);
+        else {
+          if (t.commit > 0) dur = t.commit;
+          else { var bl = (S.blocks && S.blocks[dk]) || [], opb = bl.length ? onPlanBlockFor(t, dk) : null, be = opb ? W(hm(opb.time)) + (opb.mins || 30) : 0; dur = (opb && be > sw) ? be - sw : 60; }
+          dur = Math.min(dur, real, toBound);
+        }
+        var m1 = Math.min(dur, Math.max(0, toBound)), tot = 0;
+        if (m1 >= 1) tot += put(t, dk, sw, sw + Math.round(m1));
+        if (sleep && dur > toBound) { var nk = logicalK(new Date(bound)); tot += put(t, nk, DAYSTART, DAYSTART + Math.round(dur - toBound)); } // sleep past 4am: the rest lands on the next logical day
+        if (t.habitId && tot > 0) doneMap(dk)[t.habitId] = true;
+        if (tot > 0 && isTidy(t)) S.lastTidy = dk;
+        if (tot > 0) _staleMsgs.push(t.title + " " + tr(dk === logicalK(new Date(now - 864e5)) ? "was still running last night." : "was still running earlier.") + " " + tr("Saved") + " " + tot + " " + tr("min") + ".");
+      } catch (e) {}
+    });
+    S.timers = keep;
+    return changed;
+  }
+  Object.assign(I18N.ru, { "was still running last night.": "\u0431\u044b\u043b \u0437\u0430\u043f\u0443\u0449\u0435\u043d \u0432\u0441\u044e \u043d\u043e\u0447\u044c.", "was still running earlier.": "\u0431\u044b\u043b \u0437\u0430\u043f\u0443\u0449\u0435\u043d \u0440\u0430\u043d\u044c\u0448\u0435.", "Saved": "\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u043e", "min": "\u043c\u0438\u043d", "timers were still running. Their time is saved.": "\u0442\u0430\u0439\u043c\u0435\u0440\u043e\u0432 \u0431\u044b\u043b\u0438 \u0437\u0430\u043f\u0443\u0449\u0435\u043d\u044b. \u0412\u0440\u0435\u043c\u044f \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u043e." }); // B4 law: EN source + RU in the same edit. I18N is declared at line ~1984, before this runs.
+  function flushStaleMsgs() { if (!_staleMsgs.length) return; var n = _staleMsgs.length, m = n === 1 ? _staleMsgs[0] : n + " " + tr("timers were still running. Their time is saved."); _staleMsgs = []; try { toast(m); } catch (e) {} }
   // SWITCH task = stop the current one (logs it) then start the new one — single current activity (David: switching is a real function)
   function startOrSwitch() { var run = activeTimers(), pr = []; try { pr = avoidedActs(); } catch (e) {} pkOpen({ title: run.length ? "Switch to?" : "What are you doing?", hot: pr, pick: function (x) { run.forEach(function (rt) { stopTimer(rt.id); }); var t = startTrackerNow(); assignTimer(t, x); maybeCelebrateTrack(t); renderLiveTracker(); renderToday(); try { if (document.body.classList.contains("journey-open")) drawJourney(false); } catch (e) {} } }); } // single-tap: tap an activity = start it (one activity at a time; no multi-select confirm step) — David 2026-06-27. C8/D3 (2026-07-02): + the "been meaning to…" row, + redraw the journey when picked from there so the now-node becomes the cockpit. G4 (David on device, v801): NO auto-scroll on that redraw — picking must not yank the trail to the next node.
   // ALWAYS OFFER NEXT (§23/§15): the earliest still-open planned block (upcoming or in-progress, not done/missed) — getting "back on plan" is one tap
@@ -11235,6 +11270,7 @@
     TF_MODE = null; TF_MODE_USERSET = false; TF_BLOCKID = null; /* reset transient stage on every load so a crash never strands a half-built flow */
     S.timers.forEach(function (t) { if (!t.dayK) t.dayK = logicalK(new Date(t.start)); });
     var _tk = todayK();
+    closeStaleTimers(); /* earlier-day timers become logs (quietly) BEFORE the discard below; no save here, boot/next save persists */
     S.timers = S.timers.filter(function (t) { return t.dayK === _tk && t.title !== "Tracking…"; });
     /* ===== F-0 (SCHEMA 1→2, David 2026-06-30): consolidated migration — keystone for the Heroic-course build (_course/BUILD-SPEC.md §2). Adds scaffolding fields/keys ONLY; zero behavior change. prevSchema captured near top of load(). ===== */
     // MIG 1→2
@@ -25921,6 +25957,7 @@
     // @CONTRACT — THE MASTER 1s TICK: re-renders per second (tickCharge) and per minute (renderToday). ANY surface with inputs must be built ONCE + idempotent (the renderStage dataset.mode guard pattern) or this tick wipes what the user is typing. Never tear down the timeline mid-drag / mid-zoom / while the edge inspector is open (guards below).
     var _lastMin = nowMin();
     setInterval(function () {
+      if (_staleMsgs.length) flushStaleMsgs(); if (S.timers.some(function (t) { return (t.dayK || logicalK(new Date(t.start))) !== todayK(); })) { var _sc0 = closeStaleTimers(); if (_sc0) { save(); try { renderAll(); } catch (e) {} flushStaleMsgs(); } } // day rolled over (or the app woke on a new day) with a timer still running: log it quietly
       S.timers.forEach(function (t) { var r = el("tr_" + t.id); if (r) r.textContent = elapsedStr(t); });
       // Timer commitment self-completes (Day 4, David 2026-07-02): elapsed ≥ commit → glow + one toast, so she never has to remember to stop. The existing stop/claim tap is unchanged — this just tells her it's ready.
       S.timers.forEach(function (t) { if (t.commit && !t._commitHit && (Date.now() - t.start) / 60000 >= t.commit) { t._commitHit = true; save(); try { toast("⏱ " + durLbl(t.commit) + " done · tap to claim it."); } catch (e) {} } });
